@@ -146,10 +146,49 @@ export function placeMapTools() {
 // zoom or 15 if further out.
 export function frameOnMap(map, pts, padding, maxZoom = 16) {
   if (!pts.length) return;
-  const b = pts.reduce((b, p) => b.extend(p), new maplibregl.LngLatBounds(pts[0], pts[0]));
+  const b = boundsOf(pts);
   const lone = b.getWest() === b.getEast() && b.getSouth() === b.getNorth();
   const camera = map.cameraForBounds(b, { padding, maxZoom: lone ? Math.max(map.getZoom(), 15) : maxZoom });
   if (camera) map.easeTo({ ...camera, duration: 700 });
+}
+// The bounds of pts ([lon, lat]), and the zoom at which bounds b just fits
+// the map clear of padding, as frameOnMap frames it, or null where it
+// can't (the padding fills the map). Markers use it to step back when
+// zoomed out further (2026-11-29).
+export const boundsOf = (pts) => pts.reduce((b, p) => b.extend(p), new maplibregl.LngLatBounds(pts[0], pts[0]));
+export function fitZoom(map, b, padding, maxZoom = 16) {
+  return map.cameraForBounds(b, { padding, maxZoom })?.zoom ?? null;
+}
+
+// ----- start and finish zoomed out -----
+// Markers keep their size as the map zooms, so zoomed far out the start
+// and finish were all you could see (the user, 2026-11-29). From half a
+// zoom level past where the route on screen just fits, they shrink with
+// the map, down to 40%: --mk on the map's box, which their sizes in the
+// CSS are multiplied by. Each mode with markers adds onScreen(), giving
+// { raw, padding } for its route while it's on screen, else null (a start
+// alone, before there's a route, keeps its size); modes call
+// syncMarkerSize when their route changes.
+const SHRINK_FROM = 0.5, SHRINK_MIN = 0.4;
+const onScreens = [];
+const boundsFor = new WeakMap(); // raw → its bounds
+let markerMap = null;
+export function shrinkMarkers(map, onScreen) {
+  if (!markerMap) map.on("zoom", syncMarkerSize);
+  markerMap = map;
+  onScreens.push(onScreen);
+}
+export function syncMarkerSize() {
+  if (!markerMap) return;
+  let on = null;
+  for (const f of onScreens) if ((on = f())) break;
+  let k = 1;
+  if (on?.raw.length) {
+    if (!boundsFor.has(on.raw)) boundsFor.set(on.raw, boundsOf(on.raw));
+    const fit = fitZoom(markerMap, boundsFor.get(on.raw), on.padding);
+    if (fit != null) k = Math.min(1, Math.max(SHRINK_MIN, 2 ** (markerMap.getZoom() - fit + SHRINK_FROM)));
+  }
+  markerMap.getContainer().style.setProperty("--mk", k.toFixed(3));
 }
 
 // ----- my location -----

@@ -18,9 +18,9 @@
 
 import { API_BASE } from "./api.js";
 import { M_LAT, mLon, simplify, keptIndices, roundCorners, metresPerPixel, CORNER_PX, pointAlong, endsMeet } from "./geometry.js";
-import { finishMarker, frameOnMap } from "./map.js";
+import { finishMarker, frameOnMap, shrinkMarkers, syncMarkerSize } from "./map.js";
 import { goBack } from "./modes.js";
-import { heightsAt, renderProfile, sharedScale } from "./profile.js";
+import { hasProfile, heightsAt, renderProfile, sharedScale } from "./profile.js";
 import { $, toast } from "./ui.js";
 
 const API_URL = `${API_BASE}/routes`;
@@ -164,6 +164,12 @@ export function createLoopMode(map, mapReady, opts) {
   const viewingRoutes = () => body.classList.contains("show-results");
   // Other planning modes (GPS art) take the map's taps and keys themselves.
   const mine = () => ["loop", "favourites"].includes(body.dataset.mode);
+  // The route's start and finish shrink zoomed out (js/map.js); the start
+  // alone, while planning, keeps its size.
+  shrinkMarkers(map, () => {
+    const r = mine() && viewingRoutes() && state.routes[state.index];
+    return r ? { raw: r.raw, padding: o.padding() } : null;
+  });
   map.on("click", (e) => {
     if (!mine()) return;
     if (state.favourites && viewingRoutes()) return;
@@ -286,6 +292,12 @@ export function createLoopMode(map, mapReady, opts) {
     show(index);
   }
 
+  // A favourite given a new id (account.js moveFavourite): Favourites still
+  // come back on it, if it's the one they were left on.
+  function favouriteMoved(from, to) {
+    if (state.favouritesLeft?.id === from) state.favouritesLeft.id = to;
+  }
+
   // Back to loop mode as it was: the routes you were looking at, or the new
   // run you were planning (with its start, even if routes from before are
   // still there to go Back to). Tells the page (opts.onExitFavourites), so
@@ -373,6 +385,7 @@ export function createLoopMode(map, mapReady, opts) {
     drawRoute(null);
     body.classList.remove("show-results", "list-open");
     marker?.setDraggable(true);
+    syncMarkerSize();
   }
   // Back: return to the routes from before, as they were.
   function backToRoutes() {
@@ -516,10 +529,11 @@ export function createLoopMode(map, mapReady, opts) {
   // ----- route info -----
   // A drawer above the route controls, opened from the tab on the panel's
   // top edge: what to know about the route before running it. Warnings are
-  // honest about what the map data can't promise. Every route has the tab,
-  // favourites too, as it will also hold the elevation profile and the
-  // route's name (the user, 2026-11-16). Favourites saved without path
-  // details (GPS art, and loops saved before 2026-11-08) say so.
+  // honest about what the map data can't promise. Only warnings show:
+  // nothing to flag, or no path details saved (GPS art favourites, loops
+  // saved before 2026-11-08), says nothing (the user, 2026-11-29; there
+  // were "Nothing to flag" and "No path details" lines). The tab shows
+  // whenever there's something in it, heights or a warning.
   const kmText = (m) => `${(m / 1000).toFixed(1)} km`;
   function warnings(info) {
     const out = [];
@@ -528,27 +542,15 @@ export function createLoopMode(map, mapReady, opts) {
     }
     return out;
   }
-  // A note under "Nothing to flag", true to the small amount under the
-  // warning threshold; none when there are no uncertain paths at all.
-  function nothingToFlag(info) {
-    return info.countryPaths > 0 ? "<span>Under 0.1 km on uncertain paths.</span>" : "";
-  }
   function renderInfo(r) {
     const list = $("info-list");
     const w = r.info ? warnings(r.info) : [];
-    body.classList.add("has-info");
+    body.classList.toggle("has-info", hasProfile(r) || w.length > 0);
     profileRoute = r;
     drawProfile();
     body.classList.toggle("has-warnings", w.length > 0);
     if (!list) return;
-    if (!r.info) {
-      list.innerHTML = `<li class="none"><span class="info-mark" aria-hidden="true">i</span><div><b>No path details</b><span>They weren't saved with this route, so there's nothing to check.</span></div></li>`;
-      if ($("info-legend")) $("info-legend").innerHTML = "";
-      return;
-    }
-    list.innerHTML = w.length
-      ? w.map((x) => `<li class="warn"><span class="info-mark" aria-hidden="true">!</span><div><b>${x.title}</b><span>${x.text}</span></div></li>`).join("")
-      : `<li class="ok"><span class="info-mark" aria-hidden="true">✓</span><div><b>Nothing to flag</b>${nothingToFlag(r.info)}</div></li>`;
+    list.innerHTML = w.map((x) => `<li class="warn"><span class="info-mark" aria-hidden="true">!</span><div><b>${x.title}</b><span>${x.text}</span></div></li>`).join("");
     // A key to how the map marks them.
     const legend = $("info-legend");
     if (legend) {
@@ -702,6 +704,7 @@ export function createLoopMode(map, mapReady, opts) {
     if (target && mine()) map.easeTo({ ...target, duration: 700 });
 
     markCurrent(scroll);
+    syncMarkerSize();
     o.onShow?.(state.index, r);
   }
 
@@ -769,24 +772,18 @@ export function createLoopMode(map, mapReady, opts) {
   $("download")?.addEventListener("click", () => {
     const r = state.routes[state.index];
     if (!r) return;
-    // Favourites can be any mode's, named as that mode names them, or just
-    // a route where it isn't known (kind, see account.js); a GPS art
-    // favourite remembers its shape (since 2026-11-17).
-    const kind = r.kind;
-    const name = kind === "art" ? `${r.shape ?? "GPS art"} ${(r.distance / 1000).toFixed(1)} km`
-      : kind === "p2p" ? `A to B ${km(r.distance)} km`
-      : `${km(r.distance)} km ${kind === "loop" ? "loop" : "route"}`;
+    // Favourites can be any mode's, or just a route where it isn't known
+    // (kind, see account.js); a GPS art favourite remembers its shape (since
+    // 2026-11-17), which its name in export.js includes.
     const points = r.raw.map(([lon, lat]) => [lat, lon]);
     o.exportRoute?.({
-      kind,
+      kind: r.kind,
       shape: r.shape,
       distance: r.distance,
       points,
       share: r, // for Copy link: the route as favourites keep it
       // heights for <ele> and Garmin courses, where the route has them
       ...(r.elevation && { heights: heightsAt(r, points), climb: r.climb }),
-      gpxName: name,
-      fileName: kind === "art" || kind === "p2p" ? `${name.replaceAll(" ", "-")}.gpx` : `${km(r.distance)}km.gpx`,
     });
   });
 
@@ -799,5 +796,7 @@ export function createLoopMode(map, mapReady, opts) {
 
   // The route on screen (found routes, or favourites), for Edit; null while planning.
   const currentRoute = () => (viewingRoutes() ? state.routes[state.index] ?? null : null);
-  return { map, state, show, showRoutes, updateRoutes, exitFavourites, toggleList, toast, setStart, enter, leave, canGoBack, goBack: backToRoutes, canFocus, focus, currentRoute };
+  // its number as the list shows it ("03"; a favourite's counts up from the oldest)
+  const currentNumber = () => number(state.index);
+  return { map, state, show, showRoutes, updateRoutes, exitFavourites, favouriteMoved, toggleList, toast, setStart, enter, leave, canGoBack, goBack: backToRoutes, canFocus, focus, currentRoute, currentNumber };
 }

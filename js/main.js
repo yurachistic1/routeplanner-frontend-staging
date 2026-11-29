@@ -159,6 +159,7 @@ registerMode("favourites", {
 const favourites = {
   toggle: (r) => account.toggleFavourite(r), has: (r) => account.isFavourite(r), onChange: (f) => account.onFavouritesChange(f),
   update: (r) => account.updateFavourite(r), // A to B's, which follow their route
+  madeFromLine: (id) => account.madeFromLine(id), move: (from, r) => account.moveFavourite(from, r), // Edit's, on a first change
 };
 
 // ----- GPS art mode -----
@@ -221,6 +222,7 @@ const p2pOptions = {
   exportRoute: (r) => exporter.open(r),
   padding: routePadding({ over: ".p2p-history" }),
   room: mapRoom({ over: ".p2p-history" }),
+  knownPlace: (p) => account.knownPlace(p), placeOf: (p) => account.placeOf(p), // Edit's choice names places
 };
 registerMode("p2p", createP2PMode(map, ready, { ...p2pOptions, addP2PLayers: p2pLayers("p2p") }));
 
@@ -234,7 +236,7 @@ registerMode("edit", createP2PMode(map, ready, {
   routeOnScreen(from) {
     if (from === "loop" || from === "favourites") {
       const route = app.currentRoute();
-      return route && { route, kind: from === "favourites" ? "favourite" : "loop" };
+      return route && { route, kind: from === "favourites" ? "favourite" : "loop", number: app.currentNumber() };
     }
     if (from === "art") {
       const route = artMode.currentRoute();
