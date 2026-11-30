@@ -15,10 +15,11 @@
 // each pass gets its own lane on the map (js/lanes.js). Points can be
 // dragged somewhere else (2026-11-26, the user: A to B moves its own
 // points; the other modes will go to the Edit mode for it), and their legs
-// are routed again as they were (see "moving a point"). A long press on a
-// leg (a right-click on laptops) offers adding a point there or selecting
-// the leg, to change its routing; holding a point and letting go without
-// moving (a right-click) offers removing it (see "the map menus").
+// are routed again as they were (see "moving a point"). A tap on a leg (a
+// click or right-click on laptops) offers adding a point there, selecting
+// the leg, to change its routing, or routing to it; a tap on a point (or
+// holding it and letting go without moving) offers removing it or routing
+// to it (see "the map menus"). Holding is only for moving points.
 //
 // Each leg is asked of the leg service (LEGS_BASE/leg, the backend's
 // leg.go) on its own, from the end of the route so far to the tap: it
@@ -555,9 +556,21 @@ export function createP2PMode(map, mapReady, opts) {
     }
     return onLine ?? ll;
   }
+  // A tap on a point or on the route opens its menu (the user, 2026-11-30:
+  // in Edit, tapping the stretch to avoid added a leg from the finish back
+  // to it); Route here there does what the tap did. Elsewhere a tap routes
+  // the next leg. While a tap is still being routed, or a point is held,
+  // taps are queued as before.
   map.on("click", (e) => {
     if (!mine()) return;
-    if (tapClosedMenu) return void (tapClosedMenu = false); // it only closed the leg menu
+    if (tapClosedMenu) return void (tapClosedMenu = false); // it only closed a menu
+    const mouse = e.originalEvent?.pointerType === "mouse";
+    if (!waiting.length && !held) {
+      const j = pointAt(e.point);
+      if (j != null) return openPointMenu(j, mouse);
+      const hit = legAt(e.point, SNAP_ROUTE_PX);
+      if (hit) return openLegMenu(hit, mouse);
+    }
     tapAt(snap(e));
   });
 
@@ -632,7 +645,9 @@ export function createP2PMode(map, mapReady, opts) {
     // the grip shows on phones once there's a leg
     const unfold = getComputedStyle(grip).display !== "none" && !body.classList.contains("p2p-folded");
     const view = { center: map.getCenter(), zoom: map.getZoom() };
-    held = { points, legs, j, moving, touched, ends, spot: points[j], far: 0, before: true, over: false, id: 0, unfold, view };
+    // whether the whole route was in view, or you'd zoomed in on a part
+    const clear = routeClear();
+    held = { points, legs, j, moving, touched, ends, spot: points[j], far: 0, before: true, over: false, id: 0, unfold, view, clear };
     if (unfold) setFolded(true);
     // the route without its legs, in runs between them
     heldRuns = [];
@@ -694,7 +709,7 @@ export function createP2PMode(map, mapReady, opts) {
       letGo(!!got.refused);
       if (got.refused) {
         if (got.mixed) toast(mixedRefused(got.refused, got.detail), 8000);
-        else refuse(got.refused, got.detail);
+        else refuse(got.refused, { ...got.detail, drop: true }); // a drop, not a tap: says so
         return render();
       }
       commit(got.points, got.legs);
@@ -708,9 +723,13 @@ export function createP2PMode(map, mapReady, opts) {
     });
   }
   // The point has landed or gone back (back): the panel opens again if
-  // holding it folded it (as the grip opens it, the map then keeps the route
-  // clear), and going back, the map eases back to where it was (it was clear
-  // there already, panel and all).
+  // holding it folded it, and going back, the map eases back to where it
+  // was (it was clear there already, panel and all). Otherwise, as the
+  // panel opens: if the whole route was in view when the point was taken,
+  // the map keeps it so (as the grip does); if you'd zoomed in on a part of
+  // it, it only pans, if it must, so the point stays clear of the panel
+  // (the user, 2026-11-30: a drop refused while zoomed in on a detail
+  // zoomed out to the whole route).
   function letGo(back = false) {
     const was = held;
     held = null;
@@ -718,7 +737,7 @@ export function createP2PMode(map, mapReady, opts) {
     const v = was.view;
     const moved = back && mine() && (Math.abs(map.getZoom() - v.zoom) > 0.01 || map.project(v.center).dist(map.project(map.getCenter())) > 1);
     if (moved) map.easeTo({ center: v.center, zoom: v.zoom, duration: 450 });
-    if (was.unfold) setFolded(false, !moved);
+    if (was.unfold) setFolded(false, moved ? false : was.clear ? {} : { panOnly: true, anchor: back ? was.points[was.j] : was.spot });
   }
   // The route with the held points at spot: { points, legs }, or why not,
   // { refused, detail }. Where the point lands is decided as a tap's is:
@@ -779,26 +798,28 @@ export function createP2PMode(map, mapReady, opts) {
   }
 
   // ----- the map menus -----
-  // A long press on a leg (touch, as on a point; a right-click on laptops)
-  // opens a small menu there (the user, 2026-11-26; UI.md "Map menu"): Add
+  // A tap on a leg (a click or right-click on laptops; a long press until
+  // 2026-11-30) opens a small menu there (the user, 2026-11-26; UI.md "Map menu"): Add
   // a point here splits the leg in two on the spot, keeping its line and
   // routing (nothing is asked, the route doesn't change shape), and the
   // new point can be dragged at once; Select this leg makes it the
-  // routing's scope (see "the routing"). Legs over the same street: the
+  // routing's scope (see "the routing"); Route here routes the next leg to
+  // the spot, as a tap there did before. Legs over the same street: the
   // most recent. A Lap's copies of the leg (the same leg) go too: a point
   // on every lap, every lap lit up. Tapping elsewhere (just closing it),
   // Esc, or any change closes it.
   const LEG_PRESS_PX = 16; // a press this near a leg's line is on it
   const ICON_ADD = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/></svg>`;
   const ICON_LEG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>`;
+  const ICON_HERE = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/></svg>`;
   const ICON_REMOVE = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/></svg>`;
   let menu = null; // { markers, card }
   let tapClosedMenu = false; // the touch or click now on the map closed the menu: it isn't a tap on the map
   // The leg a press at p (px on the map) is on: { k, seg, t, at }, its
   // index, the segment of its line and how far along it (0-1), and the
-  // spot; null if none is within LEG_PRESS_PX. Where legs overlap, the most
+  // spot; null if none is within reach px. Where legs overlap, the most
   // recent (within 2 px of the nearest).
-  function legAt(p) {
+  function legAt(p, reach = LEG_PRESS_PX) {
     let best = null;
     state.legs.forEach((leg, k) => {
       const pts = leg.points, px = pts.map((q) => map.project(q));
@@ -806,7 +827,7 @@ export function createP2PMode(map, mapReady, opts) {
         const a = px[i - 1], b = px[i], dx = b.x - a.x, dy = b.y - a.y;
         const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
         const d = Math.hypot(a.x + t * dx - p.x, a.y + t * dy - p.y);
-        if (d > LEG_PRESS_PX) continue;
+        if (d > reach) continue;
         if (best && !(d < best.d - 2 || (k > best.k && d <= best.d + 2) || (k === best.k && d < best.d))) continue;
         const [la, lb] = [pts[i - 1], pts[i]];
         best = { k, seg: i - 1, t, d, at: [la[0] + t * (lb[0] - la[0]), la[1] + t * (lb[1] - la[1])] };
@@ -814,22 +835,52 @@ export function createP2PMode(map, mapReady, opts) {
     });
     return best;
   }
+  // A right-click on a leg opens its menu too (touch: a tap; holding the
+  // line did until 2026-11-30, when holding became only for moving points).
   createLongPress(map, {
+    hold: false,
     test: (p) => mine() && !held && !waiting.length && state.legs.length > 0 && !!legAt(p),
     press: (p, mouse) => {
       const hit = legAt(p);
-      if (!hit) return;
-      openMenu(hit.at, "This leg", [
-        { icon: ICON_ADD, label: "Add a point here", run: () => addPointAt(hit) },
-        { icon: ICON_LEG, label: "Select this leg", run: () => selectLeg(hit.k) },
-      ], { dot: true, mouse });
+      if (hit) openLegMenu(hit, mouse);
     },
   });
-  // Holding a point and letting go without moving (a right-click on
-  // laptops): its menu, Remove this point (the user, 2026-11-26).
+  // Route here: what a tap there did before it opened the menu, a leg from
+  // the route's end to the spot (a point itself, so a Lap can follow).
+  const ROUTE_HERE = (ll) => ({ icon: ICON_HERE, label: "Route here", run: () => tapAt(ll) });
+  function openLegMenu(hit, mouse) {
+    openMenu(hit.at, "This leg", [
+      { icon: ICON_ADD, label: "Add a point here", run: () => addPointAt(hit) },
+      { icon: ICON_LEG, label: "Select this leg", run: () => selectLeg(hit.k) },
+      ROUTE_HERE([hit.at[0], hit.at[1]]),
+    ], { dot: true, mouse });
+  }
+  // A tap on a point, holding it and letting go without moving, or a
+  // right-click: its menu, Remove this point (the user, 2026-11-26), and
+  // Route here unless it's where the route ends.
   function openPointMenu(j, mouse) {
     if (!(j < state.points.length)) return;
-    openMenu(state.points[j], "This point", [{ icon: ICON_REMOVE, label: "Remove this point", run: () => removePoint(j) }], { mouse });
+    const q = state.points[j];
+    openMenu(q, "This point", [
+      { icon: ICON_REMOVE, label: "Remove this point", run: () => removePoint(j) },
+      ...(samePoint(q, state.points.at(-1)) ? [] : [ROUTE_HERE(q)]),
+    ], { mouse });
+  }
+  // The point a tap at p (px on the map) is on: the one its marker stands
+  // for (the most recent on that spot), within SNAP_WAYPOINT_PX, or for
+  // the point the route ends on, only on its dot (a tap just past the
+  // finish is meant as the next point; 2026-11-21); null if none.
+  const END_DOT_PX = 10;
+  function pointAt(p) {
+    const end = state.points.at(-1);
+    let best = null, bestD = Infinity;
+    for (const m of markers) {
+      const j = Number(m.getElement().dataset.at), q = state.points[j];
+      if (!q) continue;
+      const d = map.project(q).dist(p);
+      if (d <= (samePoint(q, end) ? END_DOT_PX : SNAP_WAYPOINT_PX) && d < bestD) { best = j; bestD = d; }
+    }
+    return best;
   }
   // A menu at at ([lon, lat]) with items { icon, label, run }. dot: mark
   // the spot (a leg's; a point is its own mark). mouse: opened by a
@@ -995,7 +1046,7 @@ export function createP2PMode(map, mapReady, opts) {
   // moved: say why, and how to fix it (the user, 2026-11-26).
   function mixedRefused(reason, detail) {
     const why = NOT_REROUTED[reason]?.(detail) ?? "no answer from the server";
-    return `Shortest can't route the joined leg: ${why}. Long-press it to select it and switch it to Freehand, or drag its points nearer paths.`;
+    return `Shortest can't route the joined leg: ${why}. Tap it to select it and switch it to Freehand, or drag its points nearer paths.`;
   }
   // Selecting the last leg is Last leg (when a tap placed it); any other,
   // the selected leg.
@@ -1101,8 +1152,8 @@ export function createP2PMode(map, mapReady, opts) {
     map.getContainer().classList.toggle("wp-vias-off", fit != null && map.getZoom() < fit - 0.05);
   }
   map.on("zoom", syncVias);
-  // and the start and finish shrink further out (js/map.js)
-  shrinkMarkers(map, () => (mine() && route ? { raw: route.raw, padding: opts.padding() } : null));
+  // and the start and finish shrink far out, by the zoom alone (js/map.js)
+  shrinkMarkers(map, () => !!(mine() && route));
   // The panel growing, shrinking or folding moves where the whole route
   // fits, with no zoom to say so: a route opened in Edit stays where the
   // map was, and was judged against the panel half grown.
@@ -1168,14 +1219,25 @@ export function createP2PMode(map, mapReady, opts) {
     grip.setAttribute("aria-label", on ? `Show route details${warn ? ", with a warning" : ""}` : "Hide route details");
   }
   // keep: once opened, move the map so the panel covers none of the route
-  // (not when the map is going back to a view that was clear already).
+  // (keepInView; false: not when the map is going back to a view that was
+  // clear already; or keepInView's options). true: zooming out only if the
+  // whole route was in view before (zoomed in on a part of it, the map
+  // stays, 2026-11-30).
   function setFolded(on, keep = true) {
     grip.setAttribute("aria-expanded", !on);
     if (body.classList.contains("p2p-folded") === on) return;
+    const how = keep === true ? (routeClear() ? {} : { panOnly: true }) : keep;
     const moved = smooth([...document.querySelectorAll(".p2p-fold")], !on, () => { body.classList.toggle("p2p-folded", on); labelGrip(); });
-    if (!on && keep) moved.then(keepInView, () => {}); // opened: it may cover the route now
+    if (!on && how) moved.then(() => keepInView(how), () => {}); // opened: it may cover the route now
   }
   attachGrip(grip, { isFolded: () => body.classList.contains("p2p-folded"), setFolded: own(setFolded) });
+  // It starts folded (the user, 2026-11-30): on a phone the chart took
+  // half the screen as soon as there was a leg, and grew and shrank again
+  // with Undo and Redo of the first one. The first leg brings only Export
+  // and the heart; the grip opens the chart and any warning, and the panel
+  // stays as you leave it. (Folding only works on phones, CSS.)
+  body.classList.add("p2p-folded");
+  labelGrip();
 
   // ----- the routing -----
   // The routing and Minimise climb sit under a heading that says what they
@@ -1368,6 +1430,27 @@ export function createP2PMode(map, mapReady, opts) {
   }));
   $("p2p-climb").addEventListener("click", own(() => choose({ minimiseClimb: !state.minimiseClimb })));
 
+  // The "?" after the heading: a few lines on what the words mean (the
+  // user, 2026-11-30; UI.md "Help note"). A tap anywhere (the "?" too),
+  // Esc or leaving the mode closes it; it changes nothing else.
+  const helpBtn = $("p2p-help-btn"), help = $("p2p-help");
+  function showHelp(on) {
+    help.hidden = !on;
+    helpBtn.setAttribute("aria-expanded", on);
+  }
+  helpBtn.addEventListener("click", own(() => showHelp(help.hidden)));
+  document.addEventListener("pointerdown", (e) => {
+    if (help.hidden || helpBtn.contains(e.target)) return;
+    showHelp(false);
+    // on the map, closing it is all the tap does (as the map menu's)
+    if (mine() && map.getCanvasContainer().contains(e.target)) tapClosedMenu = true;
+  }, true);
+  addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || help.hidden) return;
+    showHelp(false);
+    if (help.contains(document.activeElement) || document.activeElement === document.body) helpBtn.focus();
+  });
+
   function render() {
     closeMenu();
     // the route changed under a point being moved (Undo, Clear, a re-route): it goes back
@@ -1390,7 +1473,7 @@ export function createP2PMode(map, mapReady, opts) {
     body.classList.toggle("edit-empty", EDIT && !n);
     if (EDIT) renderOffer();
     // the top bar: what a tap does next, then (with a route) the distance
-    $("p2p-hint").textContent = n ? "Tap to add a point" : EDIT ? "Choose a route to edit" : "Tap to set start";
+    $("p2p-hint").textContent = n ? "Tap to add a point" : EDIT ? "Choose a route" : "Tap to set start"; // Edit's: short, as its card says the rest ("…to edit" wrapped at 360 px)
     // Undo and Clear: Clear only with something to clear, Undo whenever
     // there's something to take back (a Clear too)
     body.classList.toggle("p2p-can-undo", undos.length > 0);
@@ -1402,7 +1485,16 @@ export function createP2PMode(map, mapReady, opts) {
     // still there after a lap), with how long the lap is, and after a Lap
     // how many times the route runs it, in the arrow
     const lap = lapAt(), lapLength = lap ? route.distance - lap.from : 0;
+    const lapWas = !$("p2p-lap").hidden;
     $("p2p-lap").hidden = lapLength < LAP_MIN_M;
+    // Lap appearing goes up a row on a narrow phone (under ~410 px), over
+    // the map, where it covered the route (a point under it couldn't be
+    // tapped or held; found testing, 2026-11-29): the map keeps the route
+    // clear of it, panning only (the user, 2026-11-30: no zooming out right
+    // after a tap), and where the route doesn't fit at this zoom, at least
+    // its end, where the tap was. Not while a route opened is being framed
+    // (frameNext), which allows for it already.
+    if (!lapWas && lapLength >= LAP_MIN_M && routeShown && !frameNext) requestAnimationFrame(() => keepInView({ panOnly: true, anchor: state.points.at(-1) }));
     if (lapLength >= LAP_MIN_M) {
       const count = state.lap?.count ?? 0;
       $("p2p-lap-km").textContent = `${km(lapLength)} km`;
@@ -1470,29 +1562,54 @@ export function createP2PMode(map, mapReady, opts) {
     const r = opts.room();
     return r.bottom - r.top < MIN_MAP_PX;
   };
-  // Moves the map as little as it can so the whole route is clear of the
-  // panel, the top bar and the buttons over the map: a pan if it fits at
-  // this zoom, else zoomed out to fit. Never zooms in.
-  function keepInView() {
-    if (!mine() || !route) return;
-    const pad = opts.padding();
-    const el = map.getContainer();
-    const room = { left: pad.left, top: pad.top, right: el.clientWidth - pad.right, bottom: el.clientHeight - pad.bottom };
+  // The room clear of the panel, the top bar and the buttons over the map,
+  // in px on the map, and the box round lls ([lon, lat]) there.
+  function roomNow() {
+    const pad = opts.padding(), el = map.getContainer();
+    return { pad, left: pad.left, top: pad.top, right: el.clientWidth - pad.right, bottom: el.clientHeight - pad.bottom };
+  }
+  function boxOf(lls) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const ll of route.raw) {
+    for (const ll of lls) {
       const p = map.project(ll);
       x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x);
       y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y);
     }
-    if (x0 >= room.left && x1 <= room.right && y0 >= room.top && y1 <= room.bottom) return;
-    if (x1 - x0 <= room.right - room.left && y1 - y0 <= room.bottom - room.top) {
-      const dx = x0 < room.left ? x0 - room.left : x1 > room.right ? x1 - room.right : 0;
-      const dy = y0 < room.top ? y0 - room.top : y1 > room.bottom ? y1 - room.bottom : 0;
-      map.panBy([dx, dy], { duration: 450 });
+    return { x0, y0, x1, y1 };
+  }
+  // (a pixel's give: a route fitted just before sits exactly on the edge, and easing to where it already was ran an empty half-second move)
+  const inside = (b, r) => b.x0 >= r.left - 1 && b.x1 <= r.right + 1 && b.y0 >= r.top - 1 && b.y1 <= r.bottom + 1;
+  const fits = (b, r) => b.x1 - b.x0 <= r.right - r.left && b.y1 - b.y0 <= r.bottom - r.top;
+  // Whether the whole route is clear of the panel and the rest now.
+  const routeClear = () => !!route && inside(boxOf(route.raw), roomNow());
+  // The smallest pan that brings box b inside room r.
+  function panInto(b, r) {
+    const dx = b.x0 < r.left ? b.x0 - r.left : b.x1 > r.right ? b.x1 - r.right : 0;
+    const dy = b.y0 < r.top ? b.y0 - r.top : b.y1 > r.bottom ? b.y1 - r.bottom : 0;
+    map.panBy([dx, dy], { duration: 450 });
+  }
+  // Moves the map as little as it can so the whole route is clear of the
+  // panel, the top bar and the buttons over the map: a pan if it fits at
+  // this zoom, else zoomed out to fit. Never zooms in.
+  // panOnly: never zooms either (the user, 2026-11-30: zooming out after
+  // Lap appeared, or after a point was dropped while zoomed in on a
+  // detail, threw the view away). Where the route doesn't fit at this
+  // zoom, it keeps just anchor ([lon, lat], the point just worked on)
+  // clear, with room for its marker, if one is given.
+  const ANCHOR_PX = 28;
+  function keepInView({ panOnly = false, anchor = null } = {}) {
+    if (!mine() || !route) return;
+    const room = roomNow(), b = boxOf(route.raw);
+    if (inside(b, room)) return;
+    if (fits(b, room)) return panInto(b, room);
+    if (panOnly) {
+      if (!anchor) return;
+      const p = map.project(anchor), a = { x0: p.x - ANCHOR_PX, x1: p.x + ANCHOR_PX, y0: p.y - ANCHOR_PX, y1: p.y + ANCHOR_PX };
+      if (!inside(a, room)) panInto(a, room);
       return;
     }
-    const sw = map.unproject([x0, y1]), ne = map.unproject([x1, y0]);
-    const camera = map.cameraForBounds([sw, ne], { padding: pad, maxZoom: map.getZoom() });
+    const sw = map.unproject([b.x0, b.y1]), ne = map.unproject([b.x1, b.y0]);
+    const camera = map.cameraForBounds([sw, ne], { padding: room.pad, maxZoom: map.getZoom() });
     if (camera) map.easeTo({ ...camera, duration: 550 });
   }
 
@@ -1508,9 +1625,9 @@ export function createP2PMode(map, mapReady, opts) {
   // every routing error in the toast). reason: as the leg service gives it.
   const REFUSED = {
     too_far: ({ far }) => `That point is ${far ? `${Math.round(far / 1000)} km` : "too far"} from the last one in a straight line, and legs go up to ${MAX_LEG_M / 1000} km, so routing stays quick. For a longer route, add points along the way.`,
-    no_path_near: ({ end }) => end === "from"
+    no_path_near: ({ end, drop }) => end === "from"
       ? "No paths near the last point: it's more than 300 m from any path or street we can route on, so this leg can't follow one. Use Freehand until you're nearer one."
-      : `${end === "start" ? "Can't start there" : "Can't route to that spot"}: there's no path or street we can route on right there. It may be private or closed, or a road with nowhere to walk, even where the map draws one. Tap on a path or street, or use Freehand.`,
+      : `${end === "start" ? "Can't start there" : "Can't route to that spot"}: there's no path or street we can route on right there. It may be private or closed, or a road with nowhere to walk, even where the map draws one. ${drop ? "Drop it on a path or street." : "Tap on a path or street, or use Freehand."}`,
     no_nearer: () => "No path goes nearer: the closest a path or street comes to that point is where the route already ends. Use Freehand to go off the paths, or tap further along one.",
     no_route: () => "No route found: the map knows no way along paths and streets between these points. Try a point nearby, or use Freehand.",
     no_map: () => "No map data here: routing covers the UK for now. Freehand works anywhere.",
@@ -1522,7 +1639,7 @@ export function createP2PMode(map, mapReady, opts) {
   function refuse(reason, detail = {}) {
     if (reason === "same_point") return;
     const specific = reason === "no_path_near" && detail.end !== "from" && detail.at &&
-      whyNotHere(map, detail.at, TAP_PX, detail.end === "start");
+      whyNotHere(map, detail.at, TAP_PX, detail.end === "start", !!detail.drop);
     const msg = specific || (REFUSED[reason] ?? REFUSED.offline)(detail);
     toast(msg, Math.min(9000, Math.max(4500, msg.length * 50)));
   }
@@ -1950,6 +2067,7 @@ export function createP2PMode(map, mapReady, opts) {
     render();
   }
   function leave() {
+    showHelp(false);
     flushSave();
     drag.cancel();
     ready.then(() => {
