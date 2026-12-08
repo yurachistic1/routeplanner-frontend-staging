@@ -2007,7 +2007,8 @@ export function createP2PMode(map, mapReady, opts) {
       distance: route.distance,
       points,
       ...(session.shape && { shape: session.shape }),
-      share: { kind, ...(session.shape && { shape: session.shape }), raw: route.raw, distance: route.distance, ...(route.surface && { surface: route.surface }), ...(route.elevation && { ...shrinkProfile(route.elevation, route.elevationStep), climb: route.climb }) }, // for Copy link, as favourites keep it
+      // a saved route being edited is that route (its name for the export: export.js)
+      share: { ...(session.link && { id: session.link }), kind, ...(session.shape && { shape: session.shape }), raw: route.raw, distance: route.distance, ...(route.surface && { surface: route.surface }), ...(route.elevation && { ...shrinkProfile(route.elevation, route.elevationStep), climb: route.climb }) }, // for Copy link, as favourites keep it
       ...(route.elevation && { heights: heightsAt(route, points), climb: route.climb }),
     });
   }));
@@ -2409,7 +2410,8 @@ export function createP2PMode(map, mapReady, opts) {
   // distance, whether it's saved), and opening what was on offer, as
   // Edit this route does, without the choice.
   const holding = () => state.points.length > 0;
-  const heldRoute = () => holding() && { title: session.title || "Your route", distance: route?.distance ?? 0, saved: isSaved() };
+  // its title: a saved route's own name as it is now (renamed meanwhile, from Export), or what it was offered as
+  const heldRoute = () => holding() && { title: (isSaved() && opts.favourites.nameOf?.(favouriteOf(route))) || session.title || "Your route", distance: route?.distance ?? 0, saved: isSaved() };
   const openOffer = () => offer && editRoute(offer);
 
   return { enter, leave, prepare, canFocus, focus, keepsView: holding, holding, heldRoute, openOffer };
